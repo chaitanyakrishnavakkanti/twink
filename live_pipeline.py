@@ -140,12 +140,20 @@ def _format_speaker_transcript(segments):
 
 
 class LiveChunkProcessor:
-    def __init__(self, *, language="auto", model_size=None, enable_chunk_correction=False):
+    def __init__(
+        self,
+        *,
+        language="auto",
+        model_size=None,
+        enable_chunk_correction=False,
+        enable_speaker_tracking=True,
+    ):
         self.language = language
         self.agent = SpeechToTextAgent(model_size=model_size) if model_size else SpeechToTextAgent()
         self.enable_chunk_correction = bool(enable_chunk_correction)
         self.context = deque(maxlen=2)
         self.collected_english = []
+        self.enable_speaker_tracking = bool(enable_speaker_tracking)
         self.speaker_tracker = OnlineSpeakerTracker()
 
     async def process_chunk(self, chunk):
@@ -160,7 +168,11 @@ class LiveChunkProcessor:
         if not raw_segments:
             return None
 
-        speaker_segments = self.speaker_tracker.assign(chunk.audio_float32, raw_segments)
+        speaker_segments = (
+            self.speaker_tracker.assign(chunk.audio_float32, raw_segments)
+            if self.enable_speaker_tracking
+            else _turn_taking_speakers(raw_segments)
+        )
         speaker_chunk_text = _format_speaker_transcript(speaker_segments)
         if not speaker_chunk_text:
             return None

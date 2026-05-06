@@ -287,9 +287,9 @@ def process_minutes(corrected_transcript, progress=gr.Progress()):
     from mom_agent import generate_minutes_of_meeting
 
     progress(0.2, desc="Generating meeting notes...")
-    mom, key_points, _, _ = generate_minutes_of_meeting(corrected_transcript)
+    result = generate_minutes_of_meeting(corrected_transcript)
     progress(1.0, desc="Minutes ready")
-    return mom, key_points
+    return result.minutes, result.key_points
 
 
 with gr.Blocks(title="Gemini Meeting Transcription Studio") as demo:

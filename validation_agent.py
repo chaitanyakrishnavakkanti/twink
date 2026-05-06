@@ -6,7 +6,7 @@ from dataclasses import dataclass, field
 from typing import Dict, List
 
 from config import OPENROUTER_API_KEY, OPENROUTER_VALIDATION_MODEL
-from decision_engine import decide_verdict, is_valid_verdict
+from decision_engine import decide_verdict, filter_critical_issues, is_valid_verdict
 from scoring_engine import (
     calculate_confidence_score,
     missing_metric_issues,
@@ -43,7 +43,7 @@ class ValidationResult:
     critical_issues: List[str] = field(default_factory=list)
 
 
-def _openrouter_generate_text(prompt, *, system_instruction, temperature=0.1, max_output_tokens=1024):
+def _openrouter_generate_text(prompt, *, system_instruction, temperature=0.0, max_output_tokens=1024):
     if not OPENROUTER_API_KEY:
         raise RuntimeError("Missing OPENROUTER_API_KEY. Set it in .env before running validation.")
 
@@ -165,7 +165,11 @@ def _normalize_validation_payload(payload):
     confidence_score = calculate_confidence_score(metric_scores)
     issues = _clean_string_list(payload.get("issues", []))
     issues.extend(missing_metric_issues(raw_metric_scores))
-    critical_issues = _clean_string_list(payload.get("critical_issues", []))
+    raw_critical_issues = _clean_string_list(payload.get("critical_issues", []))
+    critical_issues = filter_critical_issues(raw_critical_issues)
+    for issue in raw_critical_issues:
+        if issue not in critical_issues and issue not in issues:
+            issues.append(issue)
     verdict = decide_verdict(confidence_score, issues=issues, critical_issues=critical_issues)
 
     return {
@@ -335,7 +339,8 @@ Rules:
 - use code_switch_consistency or normalization when mixed-language normalization is incomplete or inconsistent
 - use contextual_accuracy when wording changes, unclear meaning, or context drift are present
 - use speaker_formatting when speaker labels or turn structure need repair
-- put meaning changes, missing content, hallucinated content, or malformed speaker labels in critical_issues
+- use critical_issues only for severe failures such as meaning changes, missing content, hallucinated content, or clearly malformed speaker labels
+- do not put minor wording problems, fragmented attribution, or soft readability concerns in critical_issues
 - use an empty list when there are no items
 - do not include confidence_score or verdict; those are computed deterministically by the app
 - return JSON only
@@ -354,7 +359,7 @@ Transcript:
                     "You are an independent strict transcript quality validator. "
                     "Respond with JSON only and do not assume the transcript is correct."
                 ),
-                temperature=0.1,
+                temperature=0.0,
                 max_output_tokens=1024,
             )
             payload = _normalize_validation_payload(_extract_json_object(response_text))

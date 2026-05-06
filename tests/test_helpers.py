@@ -1,7 +1,8 @@
 import unittest
 from unittest.mock import patch
 
-from mom_agent import _split_sections
+from decision_engine import decide_verdict, filter_critical_issues
+from mom_agent import _extract_entries, _split_sections, _strip_speaker_prefixes
 from simplification_agent import _normalize_simplified_text
 from speaker_diarization import _coerce_speaker_count, _fallback_diarization, _smooth_speaker_sequence, format_diarized_transcript
 from validation_agent import (
@@ -34,6 +35,7 @@ class HelperTests(unittest.TestCase):
                     "sentence_structure": 65,
                     "completeness": 70,
                     "noise_reduction": 60,
+                    "code_switch_consistency": 70,
                 },
                 "summary": "Needs a quick human check.",
                 "issues": ["Minor wording issue", ""],
@@ -52,6 +54,36 @@ class HelperTests(unittest.TestCase):
         self.assertEqual(
             normalized["editor_feedback"],
             "Improve readability while preserving the original meaning.",
+        )
+
+    def test_minor_speaker_feedback_is_not_treated_as_critical(self):
+        normalized = _normalize_validation_payload(
+            {
+                "metric_scores": {
+                    "grammar_correctness": 85,
+                    "clarity_readability": 80,
+                    "sentence_structure": 75,
+                    "completeness": 95,
+                    "noise_reduction": 100,
+                    "code_switch_consistency": 100,
+                },
+                "summary": "Improved transcript with some fragmented attribution.",
+                "issues": [],
+                "critical_issues": ["Speaker attribution appears fragmented."],
+            }
+        )
+        self.assertEqual(normalized["verdict"], "pass")
+        self.assertEqual(normalized["critical_issues"], [])
+        self.assertIn("Speaker attribution appears fragmented.", normalized["issues"])
+
+    def test_explicit_speaker_breakage_stays_critical(self):
+        critical = filter_critical_issues(
+            ["Speaker labels are malformed and unusable in several turns."]
+        )
+        self.assertEqual(critical, ["Speaker labels are malformed and unusable in several turns."])
+        self.assertEqual(
+            decide_verdict(92, issues=[], critical_issues=critical),
+            "fail",
         )
 
     def test_split_sections_parses_meeting_template(self):
@@ -73,6 +105,13 @@ Action Items:
         self.assertEqual(key_points, "- Delivery moved to Friday")
         self.assertEqual(decisions, "- Proceed with QA")
         self.assertEqual(action_items, "- Team: Share report (Due: TBD)")
+
+    def test_timestamped_speaker_lines_are_preserved_for_parsing(self):
+        content = "[00:00 - 00:06] Person 1: We need the patch by tomorrow."
+        entries = _extract_entries(content)
+        self.assertEqual(entries[0]["speaker"], "Person 1")
+        self.assertEqual(entries[0]["timestamp"], "00:00 - 00:06")
+        self.assertEqual(_strip_speaker_prefixes(content), "We need the patch by tomorrow.")
 
     def test_validate_transcript_reports_empty_transcript(self):
         result = validate_transcript_detailed("")

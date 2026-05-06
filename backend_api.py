@@ -18,6 +18,7 @@ from config import (
     TEMP_DIR,
     TTS_OUTPUT_DIR,
 )
+from gemini_service import get_last_gemini_call_info
 from mom_agent import generate_minutes_of_meeting
 from pipeline import run_transcription_pipeline
 from pipeline_controller import run_feedback_correction_loop
@@ -46,6 +47,7 @@ app.add_middleware(
 class TranscriptRequest(BaseModel):
     corrected_transcript: str = ""
     raw_transcript: str = ""
+    speaker_transcript: str = ""
     text: str = ""
     source_language: str = "en"
     source_lang: str = "en"
@@ -55,6 +57,10 @@ class TranscriptRequest(BaseModel):
     is_mixed: bool = False
     summary_style: str = "concise"
     domain_mode: str = DEFAULT_DOMAIN_MODE
+    note_scope: str = "full"
+    note_language: str = "source"
+    note_languages: list[str] = Field(default_factory=list)
+    note_sections: list[str] = Field(default_factory=list)
 
 
 class TTSRequest(BaseModel):
@@ -103,8 +109,72 @@ def _resolve_transcript_text(payload: TranscriptRequest) -> str:
     return (payload.corrected_transcript or payload.text or "").strip()
 
 
+def _resolve_corrected_transcript(payload: TranscriptRequest) -> str:
+    return (payload.corrected_transcript or "").strip()
+
+
+def _speaker_label_count(text: str) -> int:
+    import re
+
+    return len(re.findall(r"(?im)^\s*(?:\[[^\]]+\]\s*)?person\s+\d+\s*:", str(text or "")))
+
+
+def _refinement_is_safe_to_keep(original_text: str, baseline_validation, refined_text: str, refined_validation) -> bool:
+    baseline_score = int(getattr(baseline_validation, "confidence_score", 0) or 0)
+    refined_score = int(getattr(refined_validation, "confidence_score", 0) or 0)
+    if refined_score < baseline_score:
+        return False
+
+    baseline_metrics = dict(getattr(baseline_validation, "metric_scores", {}) or {})
+    refined_metrics = dict(getattr(refined_validation, "metric_scores", {}) or {})
+
+    # Completeness and meaning preservation are more important than minor polish gains.
+    if int(refined_metrics.get("completeness", 0) or 0) < int(baseline_metrics.get("completeness", 0) or 0):
+        return False
+
+    # Avoid accepting edits that lose structured speaker turns.
+    if _speaker_label_count(original_text) and _speaker_label_count(refined_text) < _speaker_label_count(original_text):
+        return False
+
+    original_len = len(str(original_text or "").strip())
+    refined_len = len(str(refined_text or "").strip())
+    if original_len >= 200 and refined_len < int(original_len * 0.9):
+        return False
+
+    return True
+
+
+def _has_speaker_labels(text: str) -> bool:
+    sample = str(text or "").strip().lower()
+    return "person 1:" in sample or "person 2:" in sample or "person 3:" in sample
+
+
 def _resolve_source_language(payload: TranscriptRequest) -> str:
     return (payload.source_language or payload.source_lang or "en").strip().lower()
+
+
+def _normalize_note_language(lang_code: str) -> str:
+    value = str(lang_code or "").strip().lower()
+    if value in {"", "default", "original", "source"}:
+        return "source"
+    return value if value in LANGUAGE_SPECS else ""
+
+
+def _resolve_note_languages(payload: TranscriptRequest) -> list[str]:
+    requested = []
+    primary = _normalize_note_language(payload.note_language)
+    if primary:
+        requested.append(primary)
+
+    for item in payload.note_languages or []:
+        normalized = _normalize_note_language(item)
+        if normalized and normalized not in requested:
+            requested.append(normalized)
+
+    if "source" not in requested:
+        requested.insert(0, "source")
+
+    return requested or ["source"]
 
 
 def _database_record(result):
@@ -117,6 +187,10 @@ def _database_record(result):
         "corrected_transcript": result.corrected_transcript,
         "transcripts": result.transcripts,
     }
+
+
+def _serialize_gemini_status():
+    return get_last_gemini_call_info()
 
 
 @app.get("/api/health")
@@ -143,7 +217,7 @@ def health():
 
 async def _process_upload(
     file: UploadFile = File(...),
-    speaker_count: str = Form("auto"),
+    speaker_count: str = Form("2"),
     transcription_language: str = Form(DEFAULT_TRANSCRIPTION_LANGUAGE),
     domain_mode: str = Form(DEFAULT_DOMAIN_MODE),
     normalization_mode: str = Form("hindi"),
@@ -186,6 +260,7 @@ async def _process_upload(
             "errors": result.errors,
             "audioQuality": result.audio_quality,
             "databaseRecord": _database_record(result),
+            "geminiStatus": _serialize_gemini_status(),
             "meta": {
                 "speakerCount": speaker_count,
                 "sourceFilename": file.filename,
@@ -204,7 +279,7 @@ async def _process_upload(
 @app.post("/api/process")
 async def process(
     file: UploadFile = File(...),
-    speaker_count: str = Form("auto"),
+    speaker_count: str = Form("2"),
     transcription_language: str = Form(DEFAULT_TRANSCRIPTION_LANGUAGE),
     domain_mode: str = Form(DEFAULT_DOMAIN_MODE),
     normalization_mode: str = Form("hindi"),
@@ -215,7 +290,7 @@ async def process(
 @app.post("/api/transcribe")
 async def transcribe(
     file: UploadFile = File(...),
-    speaker_count: str = Form("auto"),
+    speaker_count: str = Form("2"),
     transcription_language: str = Form(DEFAULT_TRANSCRIPTION_LANGUAGE),
     domain_mode: str = Form(DEFAULT_DOMAIN_MODE),
     normalization_mode: str = Form("hindi"),
@@ -256,6 +331,7 @@ def translate(payload: TranslationRequest):
         "sourceLanguage": source_language,
         "targetLanguage": target_language,
         "message": "Translation ready.",
+        "geminiStatus": _serialize_gemini_status(),
     }
 
 
@@ -291,6 +367,11 @@ def refine(payload: RefineRequest):
         )
 
     source_language = _resolve_source_language(payload)
+    speaker_seed = (payload.speaker_transcript or "").strip()
+    refinement_seed = transcript
+    if speaker_seed and not _has_speaker_labels(transcript):
+        refinement_seed = speaker_seed
+
     baseline_validation = validate_transcript_detailed(
         transcript,
         domain_mode=payload.domain_mode,
@@ -300,7 +381,7 @@ def refine(payload: RefineRequest):
         original_text=payload.raw_transcript or transcript,
     )
     loop_result = run_feedback_correction_loop(
-        transcript,
+        refinement_seed,
         domain_mode=payload.domain_mode,
         max_retries=1,
         source_language=source_language,
@@ -318,13 +399,14 @@ def refine(payload: RefineRequest):
         original_text=payload.raw_transcript or transcript,
     )
 
-    if validation.confidence_score < baseline_validation.confidence_score:
+    if not _refinement_is_safe_to_keep(transcript, baseline_validation, refined_text, validation):
         return {
             "ok": baseline_validation.is_valid,
             "normalizedTranscript": loop_result.normalized_text or transcript,
             "correctedTranscript": transcript,
             "validation": _serialize_validation(baseline_validation),
-            "message": "Refinement did not improve the transcript, so the previous version was kept.",
+            "message": "Refinement was rolled back because it did not safely improve the transcript.",
+            "geminiStatus": _serialize_gemini_status(),
         }
 
     return {
@@ -333,49 +415,99 @@ def refine(payload: RefineRequest):
         "correctedTranscript": refined_text,
         "validation": _serialize_validation(validation),
         "message": "Transcript refined with validation feedback.",
+        "geminiStatus": _serialize_gemini_status(),
     }
 
 
 @app.post("/api/minutes")
 def minutes(payload: TranscriptRequest):
-    transcript = _resolve_transcript_text(payload)
+    transcript = _resolve_corrected_transcript(payload)
     if not transcript:
-        raise HTTPException(status_code=400, detail="No transcript provided for meeting notes.")
+        raise HTTPException(
+            status_code=400,
+            detail="Meeting notes require the corrected transcript. Raw transcript input is not allowed for MoM generation.",
+        )
 
     source_language = _resolve_source_language(payload)
-    result = generate_minutes_of_meeting(
-        transcript,
-        summary_style=payload.summary_style,
-        domain_mode=payload.domain_mode,
-        source_language=source_language,
-    )
+    requested_languages = _resolve_note_languages(payload)
+    target_languages = [
+        lang for lang in requested_languages if lang != "source" and lang != source_language
+    ]
+    generation_errors = []
+
     try:
-        multilingual_transcripts = build_multilingual_transcripts(transcript, original_language=source_language)
-    except Exception:
-        multilingual_transcripts = {"en": transcript if source_language == "en" else ""}
-    english_source = multilingual_transcripts.get("en", "")
-    english_minutes = (
-        generate_minutes_of_meeting(
-            english_source,
-            summary_style=payload.summary_style,
-            domain_mode=payload.domain_mode,
-            source_language="en",
-        ).to_dict()
-        if english_source
-        else {}
+        multilingual_transcripts = build_multilingual_transcripts(
+            transcript,
+            original_language=source_language,
+            targets=tuple(target_languages or ("en",)),
+        )
+    except Exception as exc:
+        generation_errors.append(f"Translation for meeting notes failed: {exc}")
+        multilingual_transcripts = {source_language: transcript}
+        multilingual_transcripts.setdefault("en", transcript if source_language == "en" else "")
+
+    minutes_by_language = {}
+
+    for requested_language in requested_languages:
+        effective_language = source_language if requested_language == "source" else requested_language
+        note_source = (
+            transcript
+            if effective_language == source_language
+            else multilingual_transcripts.get(effective_language, "")
+        )
+        if not str(note_source or "").strip():
+            generation_errors.append(
+                f"No transcript was available to generate meeting notes in {effective_language}."
+            )
+            continue
+
+        try:
+            note_result = generate_minutes_of_meeting(
+                note_source,
+                summary_style=payload.summary_style,
+                domain_mode=payload.domain_mode,
+                source_language=effective_language,
+                note_scope=payload.note_scope,
+                note_sections=payload.note_sections,
+            ).to_dict()
+        except Exception as exc:
+            generation_errors.append(
+                f"Meeting note generation failed for {effective_language}: {exc}"
+            )
+            continue
+
+        note_result.update(
+            {
+                "language": effective_language,
+                "requestedLanguage": requested_language,
+                "sourceTranscript": note_source,
+            }
+        )
+        minutes_by_language[effective_language] = note_result
+
+    primary_language = source_language if _normalize_note_language(payload.note_language) == "source" else _normalize_note_language(payload.note_language)
+    primary_payload = (
+        minutes_by_language.get(primary_language)
+        or minutes_by_language.get(source_language)
+        or next(iter(minutes_by_language.values()), None)
     )
 
-    payload_data = result.to_dict()
-    source_language_minutes = dict(payload_data)
+    if not primary_payload:
+        raise HTTPException(status_code=502, detail="Meeting note generation failed for all requested languages.")
+
+    payload_data = dict(primary_payload)
     payload_data.update(
         {
             "ok": True,
             "correctedTranscript": transcript,
-            "minutesByLanguage": {
-                source_language: source_language_minutes,
-                "en": english_minutes,
-            },
-            "englishMinutes": english_minutes,
+            "sourceLanguage": source_language,
+            "selectedLanguage": primary_payload.get("language", source_language),
+            "selectedLanguageKey": _normalize_note_language(payload.note_language) or "source",
+            "availableLanguages": list(minutes_by_language.keys()),
+            "minutesByLanguage": minutes_by_language,
+            "englishMinutes": minutes_by_language.get("en", {}),
+            "errors": generation_errors,
+            "geminiStatus": _serialize_gemini_status(),
         }
     )
     return payload_data
@@ -400,6 +532,7 @@ def simplify(payload: TranscriptRequest):
         "ok": True,
         "simplifiedText": simplified_text,
         "message": "Simplified explanation ready.",
+        "geminiStatus": _serialize_gemini_status(),
     }
 
 

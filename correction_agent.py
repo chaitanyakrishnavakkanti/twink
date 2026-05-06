@@ -31,7 +31,7 @@ def _post_process(text, fallback):
 
 
 def _speaker_label_count(text):
-    return len(re.findall(r"(?im)^\s*Person\s+\d+\s*:", text or ""))
+    return len(re.findall(r"(?im)^\s*(?:\[[^\]]+\]\s*)?Person\s+\d+\s*:", text or ""))
 
 
 def _looks_incomplete(candidate, source):
@@ -204,12 +204,16 @@ LANGUAGE RULES:
 REFINEMENT MODE:
 - Make surgical edits only.
 - Prefer the smallest possible change that improves grammar, readability, or formatting.
+- If the current line is already acceptable, keep it unchanged.
 - Do not compress or summarize any sentence.
 - Do not remove a speaker turn unless it is completely empty.
 - Do not merge multiple speaker turns into one.
 - Preserve sequence, meaning, and coverage exactly.
 - If a sentence is awkward but understandable, improve it lightly instead of rewriting it.
 - Preserve uncertainty rather than guessing missing words.
+- Never replace a specific wording choice with a broader paraphrase unless the original is clearly broken.
+- Protect completeness and meaning over polish.
+- If a fix would risk changing intent, keep the original wording.
 """.strip() if refinement_mode else ""
             return f"""
 You are an expert transcription editor.
@@ -243,6 +247,7 @@ IMPORTANT RULES:
 - Do not add new information.
 - Do not over-polish into formal written language.
 - Keep it sounding like real spoken conversation.
+- If timestamps like [00:12 - 00:18] are present, preserve them exactly on the same speaker line.
 - Return only the corrected transcript.
 - {chunk_rule}
 {language_rules}
@@ -251,8 +256,8 @@ IMPORTANT RULES:
 
 OUTPUT FORMAT:
 
-Person 1: ...
-Person 2: ...
+[00:12 - 00:18] Person 1: ...
+[00:18 - 00:24] Person 2: ...
 
 Transcript:
 {text}
@@ -263,7 +268,7 @@ Transcript:
             corrected_text = generate_text(
                 prompt,
                 system_instruction="You are an expert clean-verbatim transcription editor.",
-                temperature=0.05 if feedback_guidance else 0.1,
+                temperature=0.0 if feedback_guidance else 0.1,
                 max_output_tokens=4096,
             )
             return _post_process(corrected_text, text)

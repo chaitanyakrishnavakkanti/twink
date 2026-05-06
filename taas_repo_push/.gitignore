@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+.cache/
+tmp/
+tts_outputs/
+gradio_*.log
+backend_*.log
+frontend_run*.log
+output.mp3
+audio.wav
+transcript.txt
+frontend/node_modules/
+frontend/dist/
+.env
+venv/
+.vscode/

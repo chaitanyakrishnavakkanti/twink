@@ -41,5 +41,5 @@ set GEMINI_API_KEY=your_api_key_here
 ## Optional Environment Variables
 
 - `WHISPER_MODEL_SIZE` default: `base`
-- `GEMINI_MODEL` default: `gemini-2.5-flash`
+- `GEMINI_MODEL` default: `gemini-2.5-flash-lite`
 - `DEFAULT_SPEAKER_COUNT` default: `2`

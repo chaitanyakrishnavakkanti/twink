@@ -9,9 +9,20 @@ from live_pipeline import LiveChunkProcessor
 class LiveSession:
     def __init__(self, websocket: WebSocket, *, source=SOURCE_SYSTEM):
         self.websocket = websocket
-        self.queue = asyncio.Queue(maxsize=5)
-        self.processor = LiveChunkProcessor(model_size="tiny", enable_chunk_correction=False)
-        self.capture = LiveAudioCapture(asyncio.get_running_loop(), self.queue, source=source)
+        # Keep the queue small to bound latency. If processing falls behind,
+        # we prefer dropping chunks over building up lag.
+        self.queue = asyncio.Queue(maxsize=3)
+        self.processor = LiveChunkProcessor(
+            model_size="tiny",
+            enable_chunk_correction=False,
+            enable_speaker_tracking=False,
+        )
+        self.capture = LiveAudioCapture(
+            asyncio.get_running_loop(),
+            self.queue,
+            source=source,
+            chunk_seconds=2,
+        )
         self.stop_requested = asyncio.Event()
 
     async def run(self):

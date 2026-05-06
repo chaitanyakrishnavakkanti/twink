@@ -10,11 +10,38 @@ CRITICAL_KEYWORDS = (
     "empty",
     "upstream error",
     "malformed speaker",
+    "wrong speaker",
+    "speaker swapped",
+    "speaker missing",
 )
 
 
+def is_explicit_critical_issue(issue):
+    text = str(issue or "").strip().lower()
+    if not text:
+        return False
+
+    if any(keyword in text for keyword in CRITICAL_KEYWORDS):
+        return True
+
+    # Only treat speaker issues as critical when the text clearly says labels are
+    # broken or unusable, not when attribution is merely imperfect.
+    if "speaker" in text and any(
+        keyword in text
+        for keyword in ("malformed", "broken", "incorrect", "wrong", "swapped", "missing", "unusable")
+    ):
+        return True
+
+    return False
+
+
+def filter_critical_issues(critical_issues=None):
+    return [issue for issue in (critical_issues or []) if is_explicit_critical_issue(issue)]
+
+
 def has_critical_issue(issues=None, critical_issues=None):
-    if critical_issues:
+    filtered_critical_issues = filter_critical_issues(critical_issues)
+    if filtered_critical_issues:
         return True
 
     text = " ".join(str(issue or "").lower() for issue in (issues or []))

@@ -71,8 +71,14 @@ def run_transcription_pipeline(
     detected_language = transcription_data.get("language", "unknown")
     is_mixed = bool(transcription_data.get("is_mixed"))
     diarization_stage = _diarization_stage(audio_stage.data, segments, speaker_count)
+    diarization_data = diarization_stage.data or {}
+    correction_source = (
+        diarization_data.get("timestamped_transcript", "")
+        or diarization_data.get("speaker_transcript", "")
+        or raw_transcript
+    )
     normalized_transcript = _normalization_stage(
-        raw_transcript,
+        correction_source,
         source_language=detected_language,
         is_mixed=is_mixed,
         normalization_mode=normalization_mode,
@@ -94,7 +100,6 @@ def run_transcription_pipeline(
         errors.extend(correction_loop.errors)
 
     audio_quality = _estimate_audio_quality(audio_stage.data)
-    diarization_data = diarization_stage.data or {}
     multilingual_transcripts = _translation_stage(
         correction_loop.data or "",
         source_language=detected_language,
@@ -229,7 +234,6 @@ def _normalization_stage(transcript, source_language="en", is_mixed=False, norma
 def _translation_stage(corrected_transcript, source_language, validation, errors):
     source = (source_language or "unknown").strip().lower()
     base_text = (corrected_transcript or "").strip()
-    transcripts = {source: base_text} if source and source != "unknown" and base_text else {}
 
     if not base_text:
         return {
@@ -239,25 +243,13 @@ def _translation_stage(corrected_transcript, source_language, validation, errors
             "telugu": "",
         }
 
-    if source == "hi":
-        try:
-            translated = build_multilingual_transcripts(base_text, original_language=source, targets=("en", "ta", "te"))
-        except Exception as exc:
-            errors.append(f"Translation issue: {exc}")
-            translated = {"hi": base_text, "en": "", "ta": "", "te": ""}
-    else:
-        translated = transcripts
-        translated.setdefault("en", base_text if source == "en" else "")
-        translated.setdefault("hi", base_text if source == "hi" else "")
-        translated.setdefault("ta", base_text if source == "ta" else "")
-        translated.setdefault("te", base_text if source == "te" else "")
-
-    # Translation must happen after correction and validation. We only fan out the outputs here.
+    # Keep only the source-language transcript here. Other translations are generated on demand
+    # from the Voice + Translation tab so Gemini is not spent unless the user asks for it.
     return {
-        "hindi": translated.get("hi", base_text if source == "hi" else ""),
-        "english": translated.get("en", base_text if source == "en" else ""),
-        "tamil": translated.get("ta", base_text if source == "ta" else ""),
-        "telugu": translated.get("te", base_text if source == "te" else ""),
+        "hindi": base_text if source == "hi" else "",
+        "english": base_text if source == "en" else "",
+        "tamil": base_text if source == "ta" else "",
+        "telugu": base_text if source == "te" else "",
     }
 
 

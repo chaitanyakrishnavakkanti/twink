@@ -34,12 +34,19 @@ export default function LiveMode({ apiBase, isAvailable }) {
   const [summary, setSummary] = useState("");
   const socketRef = useRef(null);
   const receivedServerMessageRef = useRef(false);
+  const pendingLinesRef = useRef([]);
+  const flushTimerRef = useRef(null);
+  const MAX_LINES = 240;
 
   useEffect(() => {
     return () => {
       if (socketRef.current) {
         socketRef.current.close();
         socketRef.current = null;
+      }
+      if (flushTimerRef.current) {
+        clearTimeout(flushTimerRef.current);
+        flushTimerRef.current = null;
       }
     };
   }, []);
@@ -50,6 +57,7 @@ export default function LiveMode({ apiBase, isAvailable }) {
     if (isRunning || !isAvailable) return;
 
     setEnglishChunks([]);
+    pendingLinesRef.current = [];
     setSummary("");
     setStatus("Connecting to live transcription...");
     receivedServerMessageRef.current = false;
@@ -71,7 +79,19 @@ export default function LiveMode({ apiBase, isAvailable }) {
       }
       if (payload.type === "chunk") {
         if (payload.english) {
-          setEnglishChunks((current) => [...current, formatChunkLine(payload)]);
+          pendingLinesRef.current.push(formatChunkLine(payload));
+          if (!flushTimerRef.current) {
+            flushTimerRef.current = setTimeout(() => {
+              flushTimerRef.current = null;
+              const pending = pendingLinesRef.current;
+              if (!pending.length) return;
+              pendingLinesRef.current = [];
+              setEnglishChunks((current) => {
+                const next = current.concat(pending);
+                return next.length > MAX_LINES ? next.slice(next.length - MAX_LINES) : next;
+              });
+            }, 180);
+          }
         }
         return;
       }

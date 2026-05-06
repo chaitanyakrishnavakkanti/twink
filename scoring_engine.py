@@ -21,7 +21,7 @@ CRITERIA_LABELS = {
 _ALIASES = {
     "grammar": "grammar_correctness",
     "grammar_correctness": "grammar_correctness",
-    "grammarCorrectness": "grammar_correctness",
+    "ile": "grammar_correctness",
     "clarity": "clarity_readability",
     "clarity_readability": "clarity_readability",
     "clarityReadability": "clarity_readability",
